@@ -20,6 +20,7 @@ interface ReaderAudioControlsProps {
   speed: ReaderAudioSpeed;
   aiVoiceAvailable: boolean;
   aiVoiceUnavailableReason: string;
+  isOffline?: boolean;
   children?: ReactNode;
   listenDisabled?: boolean;
   autoDisabled?: boolean;
@@ -49,6 +50,7 @@ export function ReaderAudioControls({
   speed,
   aiVoiceAvailable,
   aiVoiceUnavailableReason,
+  isOffline = false,
   children,
   listenDisabled = false,
   autoDisabled = false,
@@ -319,6 +321,15 @@ export function ReaderAudioControls({
         >
           {status}
         </span>
+        {isOffline && (
+          <span
+            className="reader-audio-offline-indicator"
+            title="ออฟไลน์ - ใช้เสียงจากแคช"
+            aria-label="ออฟไลน์ - ใช้เสียงจากแคช"
+          >
+            ⚡ ออฟไลน์
+          </span>
+        )}
         <div className="reader-audio-settings-anchor">
           <button
             ref={settingsTriggerRef}

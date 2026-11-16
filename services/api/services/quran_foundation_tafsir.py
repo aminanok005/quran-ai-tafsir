@@ -14,7 +14,6 @@ from urllib.parse import urlsplit
 import httpx
 
 AUTH_BASE_URLS = {
-    "apis.quran.foundation": "https://oauth2.quran.foundation",
     "apis-prelive.quran.foundation": "https://prelive-oauth2.quran.foundation",
 }
 

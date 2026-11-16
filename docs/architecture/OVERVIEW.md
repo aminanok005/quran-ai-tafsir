@@ -8,6 +8,48 @@
 - packages: shared TypeScript types, UI and configuration.
 - database: reviewed migrations and seed data.
 
+## Audio Playback Pipeline (Feature D)
+
+```
+React UI (ReaderAudioControls)
+        │
+        ▼
+ReaderAudioPlayback Coordinator (reader-audio-playback.ts)
+  ├─► Mode: recitation | translation | recitation-then-translation
+  ├─► Speed: 0.85x | 1x | 1.15x
+  ├─► Auto: sequential ayah advancement with onAyahChange callback
+  └─► Cancellation: generation-based (stale callbacks ignored)
+        │
+        ▼
+┌─────────────────────────────────────────────────────────────┐
+│  WebAudioEngine (web-audio-engine.ts)                       │
+│  • Single AudioContext, handles suspended state             │
+│  • GainNode crossfade (linear ramp, 180ms default)          │
+│  • armNext() / playBuffer() for gapless transitions         │
+│  • Fallback: HTMLAudioElement when Web Audio unavailable    │
+└─────────────────────────────────────────────────────────────┘
+        │
+        ▼
+┌─────────────────────────────────────────────────────────────┐
+│  ParallelAudioLoader (parallel-audio-loader.ts)             │
+│  • In-flight deduplication (same key = single fetch)        │
+│  • AbortSignal propagation for cancellation                 │
+│  • Cache-first: AudioIdbCache → Network                     │
+└─────────────────────────────────────────────────────────────┘
+        │
+        ▼
+┌─────────────────────────────────────────────────────────────┐
+│  AudioIdbCache (audio-idb-cache.ts)                         │
+│  • IndexedDB persistent storage (7-day TTL)                 │
+│  • Quota handling: cleanup + LRU eviction                   │
+│  • Corruption detection (size, version, content-type)       │
+│  • Versioned cache keys (v1:source:reciter:lang:surah:ayah) │
+└─────────────────────────────────────────────────────────────┘
+        │
+        ▼
+Network Layer: fetchUrlAudioBlob → Quran Cloud / TTS API
+```
+
 ## Reader Expert Lanes
 
 - Frontend/Audio: `apps/web` owns Reader state, native audio, Web Audio, IndexedDB, cancellation, and accessibility.

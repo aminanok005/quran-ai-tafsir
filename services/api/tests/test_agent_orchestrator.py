@@ -80,7 +80,7 @@ class AgentOrchestratorTests(unittest.IsolatedAsyncioTestCase):
             patch.object(
                 agents_router.settings,
                 "quran_tafsir_resource_map",
-                {"ibn_kathir": 168, "al_tabari": 170},
+                {"ibn_kathir": 169, "al_tabari": 170},
             ),
             patch.object(agents_router, "get_engine", return_value=object()),
             patch.object(

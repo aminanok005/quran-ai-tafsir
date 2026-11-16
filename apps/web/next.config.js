@@ -21,6 +21,16 @@ module.exports = {
     locales: ["th", "ar", "en"],
     defaultLocale: "th",
   },
+  // เพิ่มส่วนนี้เพื่อเชื่อมต่อ API ไปยังพอร์ต 8011 ของ FastAPI
+  async rewrites() {
+    return [
+      {
+        source: "/api/v1/:path*",
+        destination: "http://127.0.0.1:8011/api/v1/:path*",
+      },
+    ];
+  },
+  trailingSlash: true,
   headers: async () => [
     {
       source: "/_next/static/:path*",
@@ -39,6 +49,12 @@ module.exports = {
           value: "public, max-age=3600, stale-while-revalidate=86400",
         },
       ],
+    },
+  ],
+  rewrites: async () => [
+    {
+      source: "/api/v1/:path*",
+      destination: "http://127.0.0.1:8011/api/v1/:path*",
     },
   ],
   webpack: (config, { isServer }) => {

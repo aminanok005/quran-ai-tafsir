@@ -7,6 +7,15 @@ export type ReaderTranslationVoiceEngine = "ai" | "device";
 export type ReaderAudioSpeed = 0.85 | 1 | 1.15;
 export type ReaderAudioPlaybackState = "idle" | "single" | "auto";
 
+// Translation audio readiness states
+export type ReaderTranslationAudioState =
+  | "idle"
+  | "checking_cache"
+  | "loading"
+  | "ready"
+  | "error"
+  | "cancelled";
+
 export interface ReaderAudioVoice {
   lang: string;
   name?: string;
@@ -81,6 +90,7 @@ interface ReaderAudioPlaybackDependencies {
   onAyahChange(ayah: number): void;
   onStatus(status: string): void;
   onStateChange(state: ReaderAudioPlaybackState): void;
+  onTranslationAudioState?: (state: ReaderTranslationAudioState) => void;
 }
 
 class PlaybackCancelled extends Error {}
@@ -152,7 +162,10 @@ export function createReaderAudioPlayback(
     audio.currentTime = 0;
     dependencies.webAudioEngine?.stop();
     speech?.cancel();
-    if (updateState) dependencies.onStateChange("idle");
+    if (updateState) {
+      dependencies.onStateChange("idle");
+      dependencies.onTranslationAudioState?.("idle");
+    }
     return generation;
   }
 
@@ -416,6 +429,10 @@ export function createReaderAudioPlayback(
     const request = new AbortController();
     activeRequest = request;
     dependencies.onStateChange(auto ? "auto" : "single");
+    // Set translation audio state for translation modes
+    if (options.mode !== "recitation") {
+      dependencies.onTranslationAudioState?.("checking_cache");
+    }
     dependencies.onStatus(
       auto
         ? `เริ่มเล่นต่อเนื่องจากอายะฮ์ ${options.ayah}`
@@ -511,12 +528,20 @@ export function createReaderAudioPlayback(
       completed = true;
       if (auto) dependencies.onStatus("อ่านต่อเนื่องครบซูเราะฮ์แล้ว");
       else dependencies.onStatus(`เล่นอายะฮ์ ${options.ayah} เสร็จแล้ว`);
+      // Translation audio ready after successful playback
+      if (options.mode !== "recitation") {
+        dependencies.onTranslationAudioState?.("ready");
+      }
     } catch (error) {
       if (error instanceof PlaybackCancelled || !isCurrent(requestGeneration))
         return;
       dependencies.onStatus(
         error instanceof Error ? error.message : "เล่นเสียงไม่สำเร็จ",
       );
+      // Translation audio error
+      if (options.mode !== "recitation") {
+        dependencies.onTranslationAudioState?.("error");
+      }
     } finally {
       if (isCurrent(requestGeneration)) {
         activeRequest = null;
@@ -526,6 +551,7 @@ export function createReaderAudioPlayback(
         audio.currentTime = 0;
         releaseActiveGeneratedAudioUrl();
         dependencies.onStateChange("idle");
+        dependencies.onTranslationAudioState?.("idle");
         if (!completed) speech?.cancel();
       }
     }

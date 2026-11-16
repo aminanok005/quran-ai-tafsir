@@ -102,3 +102,4 @@ logs/
 # Temporary
 .tmp
 *.tmp
+.aider*

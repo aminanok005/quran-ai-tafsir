@@ -27,6 +27,41 @@ export type TranslationAudio = {
   cacheStatus: TranslationAudioCacheStatus;
 };
 
+export type SurahReadiness = {
+  surah: number;
+  ready: boolean;
+  total_ayahs: number;
+  missing_ayahs: number[];
+  missing_count: number;
+  edition: string;
+};
+
+export type GenerationProgress = {
+  type: 'start' | 'progress' | 'complete' | 'error';
+  progress: number;
+  message: string;
+  generated: number;
+  total: number;
+  current_ayah?: number;
+  error?: string;
+  cached?: boolean;
+};
+
+export type QuotaPeriodUsage = {
+  used_chars: number;
+  limit_chars: number;
+  remaining_chars: number;
+  used_requests: number;
+  limit_requests: number;
+  remaining_requests: number;
+};
+
+export type QuotaSummary = {
+  enabled: boolean;
+  daily: QuotaPeriodUsage;
+  monthly: QuotaPeriodUsage;
+};
+
 export type StudioArtifactRequest = {
   kind: StudioArtifactKind;
   surah_number: number;
@@ -345,6 +380,147 @@ export class ApiClient {
       : 'unknown';
 
     return { blob: await response.blob(), cacheStatus };
+  }
+
+  async checkSurahReadiness(
+    surah: number,
+    signal?: AbortSignal,
+  ): Promise<SurahReadiness> {
+    const endpoint = `/api/v1/quran/translation-audio/${encodeURIComponent(String(surah))}/readiness`;
+    const response = await fetch(`${this.baseUrl}${endpoint}`, {
+      signal,
+      credentials: 'include',
+    });
+
+    if (!response.ok) {
+      throw await this.getTranslationAudioResponseError(response);
+    }
+
+    const payload: unknown = await response.json();
+    if (
+      typeof payload !== 'object'
+      || payload === null
+      || !('surah' in payload)
+      || !('ready' in payload)
+      || !('missing_ayahs' in payload)
+      || !('missing_count' in payload)
+      || !('total_ayahs' in payload)
+      || !('edition' in payload)
+    ) {
+      throw new Error('Invalid surah readiness response');
+    }
+
+    return {
+      surah: payload.surah as number,
+      ready: payload.ready as boolean,
+      total_ayahs: payload.total_ayahs as number,
+      missing_ayahs: payload.missing_ayahs as number[],
+      missing_count: payload.missing_count as number,
+      edition: payload.edition as string,
+    };
+  }
+
+  async getQuotaSummary(signal?: AbortSignal): Promise<QuotaSummary> {
+    const endpoint = `/api/v1/quran/translation-audio/quota/summary`;
+    const response = await fetch(`${this.baseUrl}${endpoint}`, {
+      signal,
+      credentials: 'include',
+    });
+
+    if (!response.ok) {
+      throw await this.getTranslationAudioResponseError(response);
+    }
+
+    const payload: unknown = await response.json();
+    if (
+      typeof payload !== 'object'
+      || payload === null
+      || !('enabled' in payload)
+      || !('daily' in payload)
+      || !('monthly' in payload)
+    ) {
+      throw new Error('Invalid quota summary response');
+    }
+
+    const daily = payload.daily as Record<string, unknown>;
+    const monthly = payload.monthly as Record<string, unknown>;
+
+    return {
+      enabled: payload.enabled as boolean,
+      daily: {
+        used_chars: daily.used_chars as number,
+        limit_chars: daily.limit_chars as number,
+        remaining_chars: daily.remaining_chars as number,
+        used_requests: daily.used_requests as number,
+        limit_requests: daily.limit_requests as number,
+        remaining_requests: daily.remaining_requests as number,
+      },
+      monthly: {
+        used_chars: monthly.used_chars as number,
+        limit_chars: monthly.limit_chars as number,
+        remaining_chars: monthly.remaining_chars as number,
+        used_requests: monthly.used_requests as number,
+        limit_requests: monthly.limit_requests as number,
+        remaining_requests: monthly.remaining_requests as number,
+      },
+    };
+  }
+
+  async *generateMissingAyahs(
+    surah: number,
+    signal?: AbortSignal,
+  ): AsyncGenerator<GenerationProgress> {
+    const endpoint = `/api/v1/quran/translation-audio/${encodeURIComponent(String(surah))}/generate-missing`;
+    const response = await fetch(`${this.baseUrl}${endpoint}`, {
+      method: 'POST',
+      signal,
+      credentials: 'include',
+    });
+
+    if (!response.ok) {
+      throw await this.getTranslationAudioResponseError(response);
+    }
+
+    const reader = response.body?.getReader();
+    if (!reader) {
+      throw new Error('No response body for SSE stream');
+    }
+
+    const decoder = new TextDecoder();
+    let buffer = '';
+
+    const drain = function* (lines: string[]): Generator<GenerationProgress> {
+      for (const line of lines) {
+        if (!line.startsWith('data:')) continue;
+        const data = line.slice(5).trim();
+        if (!data) continue;
+        try {
+          yield JSON.parse(data) as GenerationProgress;
+        } catch {
+          // Ignore invalid JSON rather than aborting the stream.
+        }
+      }
+    };
+
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split('\n');
+        // The final element is an incomplete line; keep it until more data arrives.
+        buffer = lines.pop() ?? '';
+
+        yield* drain(lines);
+      }
+
+      buffer += decoder.decode();
+      // A stream may end without a trailing newline; flush whatever is left.
+      if (buffer.trim()) yield* drain([buffer]);
+    } finally {
+      reader.releaseLock();
+    }
   }
 
   async post<T = any>(endpoint: string, data: any): Promise<T> {

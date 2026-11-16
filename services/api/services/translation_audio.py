@@ -634,13 +634,106 @@ class TranslationAudioService:
         assert last is not None
         raise last
 
+
+    async def _is_circuit_open(self) -> bool:
+        if not self.redis_client:
+            return getattr(self, "_local_circuit_open_until", 0) > self._clock()
+        try:
+            open_until = await self.redis_client.get("tts:circuit_breaker:open_until")
+            return open_until is not None and float(open_until) > self._clock()
+        except Exception:
+            return False
+
+    async def _record_failure(self) -> None:
+        logger.warning("Recording Gemini TTS failure for Circuit Breaker...")
+        if not self.redis_client:
+            count = getattr(self, "_local_fail_count", 0) + 1
+            self._local_fail_count = count
+            if count >= 3:
+                self._local_circuit_open_until = self._clock() + 300
+                logger.error("⚡ CIRCUIT BREAKER OPENED: Gemini TTS is down. Switching to Fallback Provider for 5 minutes!")
+            return
+        try:
+            count = await self.redis_client.incr("tts:circuit_breaker:fail_count")
+            if count == 1:
+                await self.redis_client.expire("tts:circuit_breaker:fail_count", 60)
+            if count >= 3:
+                await self.redis_client.set("tts:circuit_breaker:open_until", self._clock() + 300, ex=300)
+                logger.error("⚡ CIRCUIT BREAKER OPENED: Gemini TTS is down. Switching to Fallback Provider for 5 minutes!")
+        except Exception as e:
+            logger.error(f"Circuit breaker redis error: {e}")
+
+    async def _reset_failure(self) -> None:
+        if getattr(self, "_local_fail_count", 0) > 0:
+            self._local_fail_count = 0
+        if self.redis_client:
+            try:
+                await self.redis_client.delete("tts:circuit_breaker:fail_count")
+            except Exception:
+                pass
+
+    async def _request_backup_provider(self, text: str, voice: str, speed: float) -> bytes:
+        # Multi-Provider Fallback Configuration
+        backup_url = getattr(self.settings, 'tts_backup_api_base_url', None)
+        
+        logger.info(f"🔄 Routing to Fallback TTS Provider...")
+        
+        if not backup_url:
+            logger.error("No Backup TTS Provider configured (TTS_BACKUP_API_BASE_URL).")
+            raise HTTPException(status_code=503, detail="Primary TTS down and no fallback provider configured.")
+            
+        cfg = self.settings
+        endpoint = f"{backup_url.rstrip('/')}/audio/speech"
+        payload = {
+            "model": getattr(cfg, 'tts_backup_model', 'tts-1'),
+            "input": text,
+            "voice": voice,
+            "response_format": "mp3",
+            "speed": speed,
+        }
+        try:
+            async with self.http_client.stream(
+                "POST", endpoint, json=payload,
+                headers={"Authorization": f"Bearer {getattr(cfg, 'tts_backup_api_key', '')}"},
+                timeout=cfg.tts_timeout_seconds,
+            ) as response:
+                if response.status_code != 200:
+                    raise HTTPException(status_code=502, detail="Backup Audio provider failed")
+                
+                chunks = []
+                async for chunk in response.aiter_bytes():
+                    chunks.append(chunk)
+                return b"".join(chunks)
+        except Exception as error:
+            logger.error(f"Fallback provider failed: {error}")
+            raise HTTPException(status_code=502, detail="Both Primary and Fallback TTS failed")
     async def _request_audio(self, text: str, voice: str, speed: float) -> bytes:
         deadline = asyncio.timeout(self.settings.tts_timeout_seconds)
         try:
             async with deadline:
-                if self._is_gemini_native():
-                    return await self._request_gemini_with_fallback(text, voice)
-                return await self._request_audio_stream(text, voice, speed)
+                circuit_open = await self._is_circuit_open()
+                
+                if self._is_gemini_native() and not circuit_open:
+                    try:
+                        audio = await self._request_gemini_with_fallback(text, voice)
+                        await self._reset_failure()
+                        return audio
+                    except HTTPException as error:
+                        if error.status_code in {429, 502, 503, 504}:
+                            await self._record_failure()
+                        logger.warning(f"Primary TTS failed (HTTP {error.status_code}). Initiating fallback...")
+                elif circuit_open:
+                    logger.warning("⚡ Circuit is OPEN. Bypassing Gemini TTS completely.")
+
+                # Fallback path (Circuit Open OR Primary Failed)
+                try:
+                    return await self._request_backup_provider(text, voice, speed)
+                except HTTPException as fallback_error:
+                    # If backup failed or wasn't configured, raise the appropriate limit error
+                    if not circuit_open:
+                        raise HTTPException(status_code=429, detail="Primary rate limited and fallback unavailable.")
+                    raise fallback_error
+
         except TimeoutError as error:
             if not deadline.expired():
                 raise
@@ -987,113 +1080,112 @@ class TranslationAudioService:
                         raise
                 else:
                     # Fallback for local testing without Redis
-
-                async with lock:
-                    audio = self.cache.get(edition, surah, ayah, source_text, model, voice, speed)
-                    if audio is not None:
-                        new_future.set_result(audio)
-                        await self._single_flight_clear(key)
-                        return AudioResult(audio=audio, cached=True)
-                    if self.disk_store is not None:
-                        audio = await asyncio.to_thread(self.disk_store.get, disk_key)
-                        if audio is not None:
-                            self.cache.set(
-                                edition, surah, ayah, source_text, model, voice, speed, audio
-                            )
-                            new_future.set_result(audio)
-                            await self._single_flight_clear(key)
-                            return AudioResult(audio=audio, cached=True)
-                    
-                    # Rate limiting: only applied when actually calling the provider
-                    await self._allow_request(client_ip)
-                    
-                    try:
-                        estimated_chars = len(source_text)
-                        if self.quota_guard is not None:
-                            reservation = await self.quota_guard.reserve(
-                                provider=self.settings.tts_model or "gemini",
-                                model=self.settings.tts_model or "gemini",
-                                estimated_chars=estimated_chars,
-                                estimated_requests=1,
-                                job_id=key,
-                                surah_number=surah,
-                                ayah_number=ayah,
-                            )
-                            if not reservation.allowed:
+                    async with lock:
+                            audio = self.cache.get(edition, surah, ayah, source_text, model, voice, speed)
+                            if audio is not None:
+                                new_future.set_result(audio)
                                 await self._single_flight_clear(key)
-                                # Map quota error types to HTTP status codes
-                                if reservation.error_type == QuotaErrorType.ACCOUNTING_ERROR:
-                                    status_code = 503
-                                    detail = f"Translation audio service temporarily unavailable: {reservation.reason}"
-                                else:
-                                    status_code = 429
-                                    detail = f"Translation audio quota exceeded: {reservation.reason}"
-                                new_future.set_exception(HTTPException(
-                                    status_code=status_code,
-                                    detail=detail,
-                                ))
-                                raise HTTPException(
-                                    status_code=status_code,
-                                    detail=detail,
-                                )
-                        try:
-                            audio = await self._request_audio(source_text, voice, speed)
-                        except HTTPException as error:
-                            if self.quota_guard is not None:
-                                await self.quota_guard.confirm_usage(
-                                    job_id=key,
-                                    provider=self.settings.tts_model or "gemini",
-                                    model=self.settings.tts_model or "gemini",
-                                    period=self._current_period(),
-                                    ayah_number=ayah,
-                                    surah_number=surah,
-                                    status="failed",
-                                    failure_category=type(error).__name__,
-                                    usage_kind="unknown",
-                                )
-                            new_future.set_exception(error)
-                            # Do NOT clear the single-flight entry on failure.
-                            # Keep the failed future so that late-arriving callers
-                            # also receive the same error instead of becoming new owners.
-                            raise
-                        self.cache.set(
-                            edition, surah, ayah, source_text, model, voice, speed, audio
-                        )
-                        if self.disk_store is not None:
-                            await asyncio.to_thread(self.disk_store.set, disk_key, audio)
-                        if self.quota_guard is not None:
-                            await self.quota_guard.confirm_usage(
-                                job_id=key,
-                                provider=self.settings.tts_model or "gemini",
-                                model=self.settings.tts_model or "gemini",
-                                period=self._current_period(),
-                                ayah_number=ayah,
-                                surah_number=surah,
-                                actual_chars=len(source_text),
-                                status="completed",
-                                usage_kind="confirmed",
-                            )
-                        new_future.set_result(audio)
-                        await self._single_flight_clear(key)
-                        return AudioResult(audio=audio, cached=False)
-                    except BaseException as error:
-                        # Handle cancellation and other base exceptions.
-                        # Set the exception on the future so waiters don't hang.
-                        if not new_future.done():
-                            new_future.set_exception(error)
-                        # Clear the entry so new requests can retry.
-                        await self._single_flight_clear(key)
-                        # If no waiters are registered (no callbacks on the future),
-                        # observe the exception now to avoid "Future exception was never retrieved"
-                        # when the future is garbage collected. We check by seeing if the future
-                        # has any callbacks (waiters would add callbacks when awaiting).
-                        if not new_future._callbacks:
-                            # No waiters - observe the exception to suppress the warning
+                                return AudioResult(audio=audio, cached=True)
+                            if self.disk_store is not None:
+                                audio = await asyncio.to_thread(self.disk_store.get, disk_key)
+                                if audio is not None:
+                                    self.cache.set(
+                                        edition, surah, ayah, source_text, model, voice, speed, audio
+                                    )
+                                    new_future.set_result(audio)
+                                    await self._single_flight_clear(key)
+                                    return AudioResult(audio=audio, cached=True)
+                        
+                            # Rate limiting: only applied when actually calling the provider
+                            await self._allow_request(client_ip)
+                        
                             try:
-                                new_future.exception()
-                            except BaseException:
-                                pass  # Exception observed, warning suppressed
-                        raise
+                                estimated_chars = len(source_text)
+                                if self.quota_guard is not None:
+                                    reservation = await self.quota_guard.reserve(
+                                        provider=self.settings.tts_model or "gemini",
+                                        model=self.settings.tts_model or "gemini",
+                                        estimated_chars=estimated_chars,
+                                        estimated_requests=1,
+                                        job_id=key,
+                                        surah_number=surah,
+                                        ayah_number=ayah,
+                                    )
+                                    if not reservation.allowed:
+                                        await self._single_flight_clear(key)
+                                        # Map quota error types to HTTP status codes
+                                        if reservation.error_type == QuotaErrorType.ACCOUNTING_ERROR:
+                                            status_code = 503
+                                            detail = f"Translation audio service temporarily unavailable: {reservation.reason}"
+                                        else:
+                                            status_code = 429
+                                            detail = f"Translation audio quota exceeded: {reservation.reason}"
+                                        new_future.set_exception(HTTPException(
+                                            status_code=status_code,
+                                            detail=detail,
+                                        ))
+                                        raise HTTPException(
+                                            status_code=status_code,
+                                            detail=detail,
+                                        )
+                                try:
+                                    audio = await self._request_audio(source_text, voice, speed)
+                                except HTTPException as error:
+                                    if self.quota_guard is not None:
+                                        await self.quota_guard.confirm_usage(
+                                            job_id=key,
+                                            provider=self.settings.tts_model or "gemini",
+                                            model=self.settings.tts_model or "gemini",
+                                            period=self._current_period(),
+                                            ayah_number=ayah,
+                                            surah_number=surah,
+                                            status="failed",
+                                            failure_category=type(error).__name__,
+                                            usage_kind="unknown",
+                                        )
+                                    new_future.set_exception(error)
+                                    # Do NOT clear the single-flight entry on failure.
+                                    # Keep the failed future so that late-arriving callers
+                                    # also receive the same error instead of becoming new owners.
+                                    raise
+                                self.cache.set(
+                                    edition, surah, ayah, source_text, model, voice, speed, audio
+                                )
+                                if self.disk_store is not None:
+                                    await asyncio.to_thread(self.disk_store.set, disk_key, audio)
+                                if self.quota_guard is not None:
+                                    await self.quota_guard.confirm_usage(
+                                        job_id=key,
+                                        provider=self.settings.tts_model or "gemini",
+                                        model=self.settings.tts_model or "gemini",
+                                        period=self._current_period(),
+                                        ayah_number=ayah,
+                                        surah_number=surah,
+                                        actual_chars=len(source_text),
+                                        status="completed",
+                                        usage_kind="confirmed",
+                                    )
+                                new_future.set_result(audio)
+                                await self._single_flight_clear(key)
+                                return AudioResult(audio=audio, cached=False)
+                            except BaseException as error:
+                                # Handle cancellation and other base exceptions.
+                                # Set the exception on the future so waiters don't hang.
+                                if not new_future.done():
+                                    new_future.set_exception(error)
+                                # Clear the entry so new requests can retry.
+                                await self._single_flight_clear(key)
+                                # If no waiters are registered (no callbacks on the future),
+                                # observe the exception now to avoid "Future exception was never retrieved"
+                                # when the future is garbage collected. We check by seeing if the future
+                                # has any callbacks (waiters would add callbacks when awaiting).
+                                if not new_future._callbacks:
+                                    # No waiters - observe the exception to suppress the warning
+                                    try:
+                                        new_future.exception()
+                                    except BaseException:
+                                        pass  # Exception observed, warning suppressed
+                                raise
         else:
             # Another caller is handling the provider call, wait for it
             try:
@@ -1132,10 +1224,10 @@ class TranslationAudioService:
             if audio is None:
                 # Try disk store
                 if self.disk_store is not None:
-                    disk_key = AudioCache._key("th.thai", surah, ayah, source_text, model, voice, 1.0)
-                    audio = await asyncio.to_thread(self.disk_store.get, disk_key)
+                        disk_key = AudioCache._key("th.thai", surah, ayah, source_text, model, voice, 1.0)
+                        audio = await asyncio.to_thread(self.disk_store.get, disk_key)
                 else:
-                    audio = None
+                        audio = None
             
             if audio is None or not DiskAudioStore._valid(audio):
                 missing.append(ayah)
@@ -1163,10 +1255,10 @@ class TranslationAudioService:
             audio = self.cache.get("th.thai", surah, ayah, source_text, model, voice, 1.0)
             if audio is None:
                 if self.disk_store is not None:
-                    disk_key = AudioCache._key("th.thai", surah, ayah, source_text, model, voice, 1.0)
-                    audio = await asyncio.to_thread(self.disk_store.get, disk_key)
+                        disk_key = AudioCache._key("th.thai", surah, ayah, source_text, model, voice, 1.0)
+                        audio = await asyncio.to_thread(self.disk_store.get, disk_key)
                 else:
-                    audio = None
+                        audio = None
             
             if audio is None or not DiskAudioStore._valid(audio):
                 missing.append(ayah)
@@ -1213,27 +1305,27 @@ class TranslationAudioService:
         except BaseException as http_error:
             try:
                 if close_redis:
-                    await close_redis()
+                        await close_redis()
             except BaseException as redis_error:
                 cancellation = next(
-                    (
-                        error
-                        for error in (http_error, redis_error)
-                        if isinstance(error, asyncio.CancelledError)
-                    ),
-                    None,
+                        (
+                            error
+                            for error in (http_error, redis_error)
+                            if isinstance(error, asyncio.CancelledError)
+                        ),
+                        None,
                 )
                 if cancellation is not None:
-                    secondary_client = (
-                        "Redis" if cancellation is http_error else "HTTP"
-                    )
-                    cancellation.add_note(
-                        f"{secondary_client} client cleanup also failed"
-                    )
-                    raise cancellation from None
+                        secondary_client = (
+                            "Redis" if cancellation is http_error else "HTTP"
+                        )
+                        cancellation.add_note(
+                            f"{secondary_client} client cleanup also failed"
+                        )
+                        raise cancellation from None
                 raise BaseExceptionGroup(
-                    "Translation audio resource cleanup failed",
-                    [http_error, redis_error],
+                        "Translation audio resource cleanup failed",
+                        [http_error, redis_error],
                 )
             raise
         else:
