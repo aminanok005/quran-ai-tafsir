@@ -14,6 +14,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import OperationalError, SQLAlchemyError
 
 from ..config import settings
 from ..services.browser_identity import get_or_create_browser_id
@@ -167,18 +168,31 @@ def list_notes(
     response: Response,
     browser_id: UUID = Depends(current_browser_id),
 ) -> dict[str, Any]:
-    with get_engine().connect() as connection:
-        rows = connection.execute(
-            text("""
-                SELECT id::text AS id, title, content, surah_number, ayah_number,
-                       source_label, created_at, updated_at
-                FROM user_notes
-                WHERE browser_id = :browser_id
-                ORDER BY updated_at DESC
-                LIMIT 200
-            """),
-            {"browser_id": browser_id},
-        ).mappings().all()
+    try:
+        with get_engine().connect() as connection:
+            rows = connection.execute(
+                text("""
+                    SELECT id::text AS id, title, content, surah_number, ayah_number,
+                           source_label, created_at, updated_at
+                    FROM user_notes
+                    WHERE browser_id = :browser_id
+                    ORDER BY updated_at DESC
+                    LIMIT 200
+                """),
+                {"browser_id": browser_id},
+            ).mappings().all()
+    except OperationalError as e:
+        logger.warning("Database connection failed for list_notes: %s", type(e).__name__)
+        raise HTTPException(
+            status_code=503,
+            detail="Notes service temporarily unavailable"
+        ) from e
+    except SQLAlchemyError as e:
+        logger.error("Database error in list_notes: %s", type(e).__name__)
+        raise HTTPException(
+            status_code=500,
+            detail="Notes service error"
+        ) from e
     return {"success": True, "data": [dict(row) for row in rows]}
 
 
@@ -188,20 +202,33 @@ def create_note(
     response: Response,
     browser_id: UUID = Depends(current_browser_id),
 ) -> dict[str, Any]:
-    with get_engine().begin() as connection:
-        row = connection.execute(
-            text("""
-                INSERT INTO user_notes (
-                    browser_id, title, content, surah_number, ayah_number, source_label
-                )
-                VALUES (
-                    :browser_id, :title, :content, :surah_number, :ayah_number, :source_label
-                )
-                RETURNING id::text AS id, title, content, surah_number, ayah_number,
-                          source_label, created_at, updated_at
-            """),
-            {"browser_id": browser_id, **note.model_dump()},
-        ).mappings().one()
+    try:
+        with get_engine().begin() as connection:
+            row = connection.execute(
+                text("""
+                    INSERT INTO user_notes (
+                        browser_id, title, content, surah_number, ayah_number, source_label
+                    )
+                    VALUES (
+                        :browser_id, :title, :content, :surah_number, :ayah_number, :source_label
+                    )
+                    RETURNING id::text AS id, title, content, surah_number, ayah_number,
+                              source_label, created_at, updated_at
+                """),
+                {"browser_id": browser_id, **note.model_dump()},
+            ).mappings().one()
+    except OperationalError as e:
+        logger.warning("Database connection failed for create_note: %s", type(e).__name__)
+        raise HTTPException(
+            status_code=503,
+            detail="Notes service temporarily unavailable"
+        ) from e
+    except SQLAlchemyError as e:
+        logger.error("Database error in create_note: %s", type(e).__name__)
+        raise HTTPException(
+            status_code=500,
+            detail="Notes service error"
+        ) from e
     return {"success": True, "data": dict(row)}
 
 
@@ -216,17 +243,30 @@ def update_note(
     if not changes:
         raise HTTPException(status_code=422, detail="Provide a title or note body to update")
     assignments = ", ".join(f"{key} = :{key}" for key in changes)
-    with get_engine().begin() as connection:
-        row = connection.execute(
-            text(f"""
-                UPDATE user_notes
-                SET {assignments}
-                WHERE id = :note_id AND browser_id = :browser_id
-                RETURNING id::text AS id, title, content, surah_number, ayah_number,
-                          source_label, created_at, updated_at
-            """),
-            {**changes, "note_id": note_id, "browser_id": browser_id},
-        ).mappings().first()
+    try:
+        with get_engine().begin() as connection:
+            row = connection.execute(
+                text(f"""
+                    UPDATE user_notes
+                    SET {assignments}
+                    WHERE id = :note_id AND browser_id = :browser_id
+                    RETURNING id::text AS id, title, content, surah_number, ayah_number,
+                              source_label, created_at, updated_at
+                """),
+                {**changes, "note_id": note_id, "browser_id": browser_id},
+            ).mappings().first()
+    except OperationalError as e:
+        logger.warning("Database connection failed for update_note: %s", type(e).__name__)
+        raise HTTPException(
+            status_code=503,
+            detail="Notes service temporarily unavailable"
+        ) from e
+    except SQLAlchemyError as e:
+        logger.error("Database error in update_note: %s", type(e).__name__)
+        raise HTTPException(
+            status_code=500,
+            detail="Notes service error"
+        ) from e
     if row is None:
         raise HTTPException(status_code=404, detail="Note not found")
     return {"success": True, "data": dict(row)}
@@ -238,11 +278,24 @@ def delete_note(
     response: Response,
     browser_id: UUID = Depends(current_browser_id),
 ) -> Response:
-    with get_engine().begin() as connection:
-        result = connection.execute(
-            text("DELETE FROM user_notes WHERE id = :note_id AND browser_id = :browser_id"),
-            {"note_id": note_id, "browser_id": browser_id},
-        )
+    try:
+        with get_engine().begin() as connection:
+            result = connection.execute(
+                text("DELETE FROM user_notes WHERE id = :note_id AND browser_id = :browser_id"),
+                {"note_id": note_id, "browser_id": browser_id},
+            )
+    except OperationalError as e:
+        logger.warning("Database connection failed for delete_note: %s", type(e).__name__)
+        raise HTTPException(
+            status_code=503,
+            detail="Notes service temporarily unavailable"
+        ) from e
+    except SQLAlchemyError as e:
+        logger.error("Database error in delete_note: %s", type(e).__name__)
+        raise HTTPException(
+            status_code=500,
+            detail="Notes service error"
+        ) from e
     if result.rowcount == 0:
         raise HTTPException(status_code=404, detail="Note not found")
     response.status_code = 204

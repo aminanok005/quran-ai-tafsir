@@ -16,7 +16,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Panel, PanelGroup, PanelResizeHandle } from 'react-resizable-panels';
 import { Bookmark, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Sparkles } from 'lucide-react';
 import { SourcesPanel, StudioPanel, StudyContext } from '../src/components/workspace/WorkspacePanels';
-import { ReaderAudioControls } from '../src/components/workspace/ReaderAudioControls';
+import AyahControlBar1Row, { type AudioSettings } from '../src/components/ayah-control-bar/AyahControlBar1Row';
 import { SuggestedFollowUps } from '../src/components/workspace/SuggestedFollowUps';
 import { WorkspaceMobileTabs } from '../src/components/workspace/WorkspaceMobileTabs';
 import type { WorkspaceMobileView } from '../src/components/workspace/WorkspaceMobileTabs';
@@ -29,6 +29,7 @@ import type {
   ReaderTranslationVoiceEngine,
   ReaderAudioVoice,
   ReaderSpeechUtterance,
+  ReaderTranslationAudioState,
 } from '../src/lib/quran/reader-audio-playback';
 import { buildTtsSettings, mapLanguageToEdition, resolveTranslationVoiceEngine } from '../src/lib/quran/reader-audio-settings';
 import { buildAudioCacheKey, formatFromUrl } from '../src/lib/quran/audio-cache-key';
@@ -450,7 +451,6 @@ function Reader({ initialSurah, initialAyah }: { initialSurah: number; initialAy
   const [audioError, setAudioError] = useState('');
   const [playbackMode, setPlaybackMode] = useState<ReaderAudioMode>('recitation');
   const [playbackLanguage, setPlaybackLanguage] = useState<ReaderAudioLanguage>('th');
-  const [playbackSettingsOpen, setPlaybackSettingsOpen] = useState(false);
   const [translationVoiceChoice, setTranslationVoiceEngine] = useState<ReaderTranslationVoiceEngine | null>(null);
   const [playbackSpeed, setPlaybackSpeed] = useState<ReaderAudioSpeed>(1);
   const [translationAudioCapabilities, setTranslationAudioCapabilities] = useState<TranslationAudioCapabilities | null>(null);
@@ -459,6 +459,10 @@ function Reader({ initialSurah, initialAyah }: { initialSurah: number; initialAy
   const [playbackStatus, setPlaybackStatus] = useState('พร้อมเล่นเสียง');
   const [isOffline, setIsOffline] = useState(false);
   const [translationError, setTranslationError] = useState('');
+  const [translationAudioState, setTranslationAudioState] = useState<ReaderTranslationAudioState>('idle');
+  const [translationGenerationProgress, setTranslationGenerationProgress] = useState<any>(null);
+  const [quotaSummary, setQuotaSummary] = useState<any>(null);
+  const [quotaLoading, setQuotaLoading] = useState(false);
   const [search, setSearch] = useState('');
   const [arabicFontSize, setArabicFontSize] = useState(36);
   const [mobileSurahMenuOpen, setMobileSurahMenuOpen] = useState(false);
@@ -754,6 +758,7 @@ function Reader({ initialSurah, initialAyah }: { initialSurah: number; initialAy
       onAyahChange: (nextAyah) => playbackAyahChangeRef.current(nextAyah),
       onStatus: setPlaybackStatus,
       onStateChange: setPlaybackState,
+      onTranslationAudioState: setTranslationAudioState,
     });
     playbackControllerRef.current = controller;
     return () => {
@@ -865,6 +870,8 @@ function Reader({ initialSurah, initialAyah }: { initialSurah: number; initialAy
     setAyah(1);
     setMobileSurahMenuOpen(false);
     setSearch('');
+    setTranslationGenerationProgress(null);
+    setTranslationAudioState('idle');
     activeTafsirKey.current = `${value}:1:${agent}`;
     void activateTafsir(value, 1, agent);
     const nextUrl = new URL(window.location.href);
@@ -875,6 +882,8 @@ function Reader({ initialSurah, initialAyah }: { initialSurah: number; initialAy
   };
   const updateAyahSelection = (value: number) => {
     setAyah(value);
+    setTranslationGenerationProgress(null);
+    setTranslationAudioState('idle');
     void activateTafsir(surah, value, agent);
     const nextUrl = new URL(window.location.href);
     nextUrl.searchParams.set('view', 'reader');
@@ -915,14 +924,6 @@ function Reader({ initialSurah, initialAyah }: { initialSurah: number; initialAy
     translationVoiceEngine,
     speed: playbackSpeed,
   });
-  const listenToAyah = () => {
-    const controller = playbackControllerRef.current;
-    if (!controller) {
-      setPlaybackStatus('ระบบเล่นเสียงยังไม่พร้อม กรุณาลองอีกครั้ง');
-      return;
-    }
-    void controller.startSingle(playbackOptions());
-  };
   const startAutoPlayback = () => {
     const controller = playbackControllerRef.current;
     if (!controller) {
@@ -935,6 +936,102 @@ function Reader({ initialSurah, initialAyah }: { initialSurah: number; initialAy
   const stopPlayback = () => {
     if (playbackState !== 'idle') playbackControllerRef.current?.stop();
   };
+
+  const playbackStateRef = useRef(playbackState);
+  useEffect(() => {
+    playbackStateRef.current = playbackState;
+  }, [playbackState]);
+
+  const handlePlayAudio = useCallback(async () => {
+    const controller = playbackControllerRef.current;
+    if (!controller) {
+      setPlaybackStatus('ระบบเล่นเสียงยังไม่พร้อม กรุณาลองอีกครั้ง');
+      return;
+    }
+    await controller.startSingle(playbackOptions());
+  }, [playbackOptions]);
+
+  const handleStopAudio = useCallback(async () => {
+    if (playbackStateRef.current !== 'idle') {
+      playbackControllerRef.current?.stop();
+    }
+  }, []);
+
+  const fetchQuotaSummary = useCallback(async () => {
+    if (quotaLoading || quotaSummary) return;
+    setQuotaLoading(true);
+    try {
+      const summary = await apiClient.getQuotaSummary();
+      setQuotaSummary(summary);
+    } catch (error) {
+      console.error('Failed to fetch quota summary:', error);
+    } finally {
+      setQuotaLoading(false);
+    }
+  }, [quotaLoading, quotaSummary]);
+
+  const handleDownloadTranslationAudio = useCallback(async () => {
+    if (!surah) return;
+    setTranslationGenerationProgress({
+      progress: 0,
+      message: 'กำลังเริ่มต้นเตรียมเสียง...',
+      generated: 0,
+      total: 0,
+      phase: 'checking_cache'
+    });
+    setTranslationAudioState('loading');
+    try {
+      const response = await fetch(`/api/v1/quran/translation-audio/${surah}/generate-missing?edition=${playbackLanguage === 'th' ? 'th.thai' : 'en.asad'}`, {
+        method: 'POST',
+        headers: { 'Accept': 'text/event-stream' }
+      });
+      if (!response.ok) throw new Error(await response.text() || 'Failed to start generation');
+      if (!response.body) throw new Error('ReadableStream not supported in this browser');
+      
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let isDone = false;
+      while (!isDone) {
+        const { value, done } = await reader.read();
+        if (done) { isDone = true; break; }
+        const chunk = decoder.decode(value, { stream: true });
+        const lines = chunk.split('\n');
+        for (const line of lines) {
+          if (line.startsWith('data: ')) {
+            try {
+              const data = JSON.parse(line.slice(6));
+              setTranslationGenerationProgress(prev => ({
+                ...prev, ...data,
+                phase: data.status === 'completed' ? 'complete' : data.status === 'error' ? 'error' : (data.phase || 'generating')
+              }));
+              if (data.status === 'completed') {
+                setTranslationAudioState('ready');
+                fetchQuotaSummary();
+              } else if (data.status === 'error') {
+                setTranslationAudioState('error');
+              }
+            } catch (e) { console.error("Failed to parse SSE", e); }
+          }
+        }
+      }
+    } catch (e) {
+      console.error("Translation generation failed:", e);
+      setTranslationGenerationProgress(prev => ({
+        ...prev!,
+        error: e instanceof Error ? e.message : 'เกิดข้อผิดพลาด',
+        phase: 'error'
+      }));
+      setTranslationAudioState('error');
+    }
+  }, [surah, playbackLanguage, fetchQuotaSummary]);
+
+  const handleCancelTranslationGeneration = useCallback(() => {
+    setTranslationGenerationProgress(prev => ({
+      ...prev!, phase: 'cancelled', message: 'ยกเลิกแล้ว'
+    }));
+    setTranslationAudioState('error');
+  }, []);
+
   const changePlaybackMode = (mode: ReaderAudioMode) => {
     if (playbackState !== 'idle') playbackControllerRef.current?.stop();
     setPlaybackMode(mode);
@@ -947,42 +1044,56 @@ function Reader({ initialSurah, initialAyah }: { initialSurah: number; initialAy
     if (playbackState !== 'idle') playbackControllerRef.current?.stop();
     setTranslationVoiceEngine(engine);
   };
-  const changePlaybackSpeed = (speed: ReaderAudioSpeed) => {
-    if (playbackState !== 'idle') playbackControllerRef.current?.stop();
-    setPlaybackSpeed(speed);
+  const openAiExplanation = () => {
+    setDialogueMode('explain');
+    setCenterView('dialogue');
+    setMobileView('dialogue');
   };
-  const translationVoiceUnavailable = playbackMode !== 'recitation'
-    && translationVoiceEngine === 'ai'
-    && !aiVoiceAvailable;
-  const playbackControls = (children: React.ReactNode) => (
-    <ReaderAudioControls
-      mode={playbackMode}
-      language={playbackLanguage}
-      playbackState={playbackState}
-      settingsOpen={playbackSettingsOpen}
-      onSettingsOpenChange={setPlaybackSettingsOpen}
-      translationVoiceEngine={translationVoiceEngine}
-      speed={playbackSpeed}
-      aiVoiceAvailable={aiVoiceAvailable}
-      aiVoiceUnavailableReason={aiVoiceUnavailableReason}
-      status={translationVoiceUnavailable
-        ? aiVoiceUnavailableReason
-        : playbackStatus === 'พร้อมเล่นเสียง' && audioError
-          ? `ยังโหลดเสียงอ่านไม่ได้: ${audioError}`
-          : `${isOffline ? 'ออฟไลน์: ' : ''}${playbackStatus}`}
-      listenDisabled={translationVoiceUnavailable || (playbackMode !== 'translation' && !audioUrl)}
-      autoDisabled={translationVoiceUnavailable || ((playbackMode !== 'translation' && !audioUrl) || ayahs.length === 0)}
-      onModeChange={changePlaybackMode}
-      onLanguageChange={changePlaybackLanguage}
-      onTranslationVoiceEngineChange={changeTranslationVoiceEngine}
-      onSpeedChange={changePlaybackSpeed}
-      onListen={listenToAyah}
-      onAuto={startAutoPlayback}
-      onStop={stopPlayback}
-    >
-      {children}
-    </ReaderAudioControls>
-  );
+  const readerStatus = playbackStatus === 'พร้อมเล่นเสียง' && audioError
+    ? `ยังโหลดเสียงอ่านไม่ได้: ${audioError}`
+    : `${isOffline ? 'ออฟไลน์: ' : ''}${playbackStatus}`;
+
+  const readerControlBarProps = {
+    playbackState,
+    translationAudioState,
+    playbackMode,
+    playbackLanguage,
+    playbackSpeed,
+    isOffline,
+    onPlayAudio: handlePlayAudio,
+    onStop: handleStopAudio,
+    onToggleAutoPlay: (enabled: boolean) => {
+      if (enabled) {
+        startAutoPlayback();
+      } else {
+        stopPlayback();
+      }
+    },
+    onSaveNote: async () => {
+      await saveNote(`${surahName} ${surah}:${ayah}`, [selectedArabic, translationsByAyah[ayah] ?? ''].filter(Boolean).join('\n'), studyContext).catch((failure: unknown) => setError(failure instanceof Error ? failure.message : 'บันทึกโน้ตไม่สำเร็จ'));
+    },
+    onAskAI: openAiExplanation,
+    onUpdateSettings: ({ translationLang, playbackSpeed: nextSpeed }: Partial<AudioSettings>) => {
+      if (translationLang !== undefined) {
+        const mode = translationLang as ReaderAudioMode;
+        if (['recitation', 'translation', 'recitation-then-translation'].includes(mode)) {
+          changePlaybackMode(mode);
+        } else {
+          changePlaybackLanguage(translationLang as ReaderAudioLanguage);
+        }
+      }
+      if (nextSpeed !== undefined) setPlaybackSpeed(nextSpeed);
+    },
+    surahNumber: surah,
+    onDownloadTranslationAudio: handleDownloadTranslationAudio,
+    onCancelTranslationGeneration: handleCancelTranslationGeneration,
+    onFetchQuotaSummary: fetchQuotaSummary,
+    translationGenerationProgress,
+    quotaSummary,
+    quotaLoading,
+    playbackStatus: readerStatus,
+  };
+
   const selectAgent = (agentId: string) => {
     setAgent(agentId);
     void activateTafsir(surah, ayah, agentId);
@@ -995,11 +1106,6 @@ function Reader({ initialSurah, initialAyah }: { initialSurah: number; initialAy
   const selectedArabic = textOf(ayahs.find((item) => numberOf(item, 0) === ayah));
   const audioUrl = audioByAyah[ayah] ?? '';
   const tafsirApproved = tafsir?.translation_allowed === true;
-  const openAiExplanation = () => {
-    setDialogueMode('explain');
-    setCenterView('dialogue');
-    setMobileView('dialogue');
-  };
   const updateDialogueMessage = (id: string, update: Partial<DialogueMessage>) => {
     setDialogueMessages((messages) => messages.map((message) => (
       message.id === id ? { ...message, ...update } : message
@@ -1361,7 +1467,7 @@ function Reader({ initialSurah, initialAyah }: { initialSurah: number; initialAy
               const selected = id === ayah;
               const verse = selected ? selectedArabic : textOf(item);
               const verseTranslation = translationsByAyah[id] ?? '';
-              return <article key={id} data-reader-ayah={id} className={`reader-ayah-card space-y-2 ${selected && playbackSettingsOpen ? 'reader-ayah-card-settings-open' : ''}`}>
+              return <article key={id} data-reader-ayah={id} className="reader-ayah-card space-y-2">
                 <button type="button" aria-current={selected ? 'location' : undefined} onClick={() => selectAyah(id)} className={`group block w-full rounded-2xl border p-5 text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0E5E4F]/30 md:p-6 ${selected ? 'border-2 border-[#0E5E4F] bg-[#E6F4F1] shadow-[0_8px_24px_rgba(14,94,79,.08)]' : 'border-[#dce4e1] bg-white hover:border-[#9bbdb3] hover:bg-[#fbfdfc]'}`}>
                   <div className="flex items-center justify-between text-xs font-semibold text-slate-500"><span className={`grid h-8 min-w-8 place-items-center rounded-full px-2 tabular-nums ${selected ? 'bg-[#0E5E4F] text-white' : 'bg-slate-100 text-slate-500 group-hover:bg-[#E6F4F1] group-hover:text-[#0E5E4F]'}`}>{id}</span>{selected && <span className="rounded-full bg-white/80 px-2.5 py-1 text-[10px] text-[#0E5E4F]">อายะฮ์ที่เลือก</span>}</div>
                   <p className={`${amiriQuran.className} mt-5 text-right leading-[2.1] text-slate-900`} style={{ fontSize: `${arabicFontSize}px`, fontFamily: `QpcV4Page${item.page_number}, ${amiriQuran.style.fontFamily}` }} dir="rtl" lang="ar">{verse || 'ไม่มีข้อความอาหรับจากแหล่งข้อมูล'}</p>
@@ -1372,17 +1478,12 @@ function Reader({ initialSurah, initialAyah }: { initialSurah: number; initialAy
                     </span>
                     : <p className={`mt-4 border-t pt-4 text-xs leading-6 ${ayahTranslationError ? 'border-amber-200 text-amber-700' : 'border-[#0E5E4F]/10 text-slate-400'}`}>{translationStatus === 'loading' ? 'กำลังโหลดคำแปลภาษาไทย...' : ayahTranslationError ? `ยังโหลดคำแปลภาษาไทยไม่ได้: ${ayahTranslationError}` : 'ไม่มีคำแปลภาษาไทยสำหรับอายะฮ์นี้'}</p>}
                 </button>
-                {selected && playbackControls(
-                  <>
-                    <button type="button" data-reader-action="save" onClick={() => { void saveNote(`${surahName} ${surah}:${ayah}`, [selectedArabic, translationsByAyah[ayah] ?? ''].filter(Boolean).join('\n\n'), studyContext).catch((failure: unknown) => setError(failure instanceof Error ? failure.message : 'บันทึกโน้ตไม่สำเร็จ')); }} className="reader-action-button reader-action-secondary">
-                      <Bookmark aria-hidden="true" size={18} />
-                      <span>บันทึกลงโน้ต</span>
-                    </button>
-                    <button type="button" data-reader-action="ask" onClick={() => { setCenterView('dialogue'); setMobileView('dialogue'); }} className="reader-action-button reader-action-secondary">
-                      <Sparkles aria-hidden="true" size={18} />
-                      <span>ถาม AI</span>
-                    </button>
-                  </>,
+                {selected && (
+                  <AyahControlBar1Row
+                    {...readerControlBarProps}
+                    ayahNumber={id}
+                    audioUrl={audioByAyah[id] ?? ''}
+                  />
                 )}
               </article>;
             })}
@@ -1492,7 +1593,7 @@ function Reader({ initialSurah, initialAyah }: { initialSurah: number; initialAy
                   const selected = id === ayah;
                   const verse = selected ? selectedArabic : textOf(item);
                   const verseTranslation = translationsByAyah[id] ?? '';
-                  return <article key={id} data-reader-ayah={id} className={`reader-ayah-card space-y-2 ${selected && playbackSettingsOpen ? 'reader-ayah-card-settings-open' : ''}`}>
+                  return <article key={id} data-reader-ayah={id} className="reader-ayah-card space-y-2">
                     <button type="button" aria-current={selected ? 'location' : undefined} onClick={() => selectAyah(id)} className={`group block w-full rounded-2xl border p-5 text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0E5E4F]/30 md:p-6 ${selected ? 'border-2 border-[#0E5E4F] bg-[#E6F4F1] shadow-[0_8px_24px_rgba(14,94,79,.08)]' : 'border-[#dce4e1] bg-white hover:border-[#9bbdb3] hover:bg-[#fbfdfc]'}`}>
                       <div className="flex items-center justify-between text-xs font-semibold text-slate-500"><span className={`grid h-8 min-w-8 place-items-center rounded-full px-2 tabular-nums ${selected ? 'bg-[#0E5E4F] text-white' : 'bg-slate-100 text-slate-500 group-hover:bg-[#E6F4F1] group-hover:text-[#0E5E4F]'}`}>{id}</span>{selected && <span className="rounded-full bg-white/80 px-2.5 py-1 text-[10px] text-[#0E5E4F]">อายะฮ์ที่เลือก</span>}</div>
                       <p className={`${amiriQuran.className} mt-5 text-right leading-[2.1] text-slate-900`} style={{ fontSize: `${arabicFontSize}px`, fontFamily: `QpcV4Page${item.page_number}, ${amiriQuran.style.fontFamily}` }} dir="rtl" lang="ar">{verse || 'ไม่มีข้อความอาหรับจากแหล่งข้อมูล'}</p>
@@ -1503,17 +1604,13 @@ function Reader({ initialSurah, initialAyah }: { initialSurah: number; initialAy
                         </span>
                         : <p className={`mt-4 border-t pt-4 text-xs leading-6 ${ayahTranslationError ? 'border-amber-200 text-amber-700' : 'border-[#0E5E4F]/10 text-slate-400'}`}>{translationStatus === 'loading' ? 'กำลังโหลดคำแปลภาษาไทย...' : ayahTranslationError ? `ยังโหลดคำแปลภาษาไทยไม่ได้: ${ayahTranslationError}` : 'ไม่มีคำแปลภาษาไทยสำหรับอายะฮ์นี้'}</p>}
                     </button>
-                    {selected && playbackControls(
-                      <>
-                        <button type="button" data-reader-action="save" onClick={() => { void saveNote(`${surahName} ${surah}:${ayah}`, [selectedArabic, translationsByAyah[ayah] ?? ''].filter(Boolean).join('\n\n'), studyContext).catch((failure: unknown) => setError(failure instanceof Error ? failure.message : 'บันทึกโน้ตไม่สำเร็จ')); }} className="reader-action-button reader-action-secondary">
-                          <Bookmark aria-hidden="true" size={18} />
-                          <span>บันทึกลงโน้ต</span>
-                        </button>
-                        <button type="button" data-reader-action="ask" onClick={openAiExplanation} className="reader-action-button reader-action-secondary">
-                          <Sparkles aria-hidden="true" size={18} />
-                          <span>ถาม AI</span>
-                        </button>
-                      </>,
+                    {selected && (
+                      <AyahControlBar1Row
+                        {...readerControlBarProps}
+                        ayahNumber={id}
+                        audioUrl={audioByAyah[id] ?? ''}
+                        onAskAI={openAiExplanation}
+                      />
                     )}
                   </article>;
                 })}

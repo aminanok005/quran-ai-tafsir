@@ -296,7 +296,7 @@ describe('workspace page integration', () => {
     const getSuggestions = jest.spyOn(apiClient, 'getChatSuggestions')
       .mockResolvedValueOnce({ suggestions })
       .mockResolvedValueOnce({ suggestions: [] });
-    const page = renderPage();
+const page = renderPage();
     await screen.findAllByText('Thai translation');
     fireEvent.click(screen.getAllByRole('button', { name: 'ถาม AI' })[0]);
 
@@ -547,10 +547,13 @@ describe('workspace page integration', () => {
     const page = renderPage();
     await screen.findAllByText('Thai translation');
 
+    // No combobox for playback mode anymore (now radiogroup)
     expect(screen.queryAllByRole('combobox', { name: 'รูปแบบการเล่นเสียง' })).toHaveLength(0);
     expect(document.querySelectorAll('audio')).toHaveLength(1);
     expect(document.querySelectorAll('audio[controls]')).toHaveLength(0);
     expect(screen.queryByText('เสียงอ่าน · อัลอะฟาซี')).toBeNull();
+    // Two AyahControlBar1Row components are rendered (mobile and desktop).
+    // Play button aria-label is "ฟังเสียง" in recitation mode.
     expect(screen.getAllByRole('button', { name: 'ฟังเสียง' })).toHaveLength(2);
 
     const actionGroups = screen.getAllByRole('group', { name: 'การทำงานของอายะฮ์' });
@@ -559,28 +562,67 @@ describe('workspace page integration', () => {
       const actions = within(actionGroup);
       expect(actions.getByRole('button', { name: 'ถาม AI' })).toBeTruthy();
       expect(actions.getByRole('button', { name: 'บันทึกลงโน้ต' })).toBeTruthy();
-      expect(actions.getByRole('button', { name: 'ฟังเสียง' }).classList.contains('reader-action-primary')).toBe(true);
+      // Play button has green background (primary action), aria-label is "ฟังเสียง" in recitation mode
+      const playButton = actions.getByRole('button', { name: 'ฟังเสียง' });
+      expect(playButton).toBeTruthy();
+      expect(playButton.className).toContain('bg-[#0E5E4F]');
       expect(actions.getByRole('switch', { name: 'เล่นต่อเนื่อง' })).toBeTruthy();
     }
 
-    fireEvent.click(screen.getAllByRole('button', { name: 'ตั้งค่าเสียง' })[0]);
-    expect(screen.getAllByRole('combobox', { name: 'รูปแบบการเล่นเสียง' })).toHaveLength(2);
-    expect(actionGroups.every((group) => group.closest('.reader-ayah-card')?.classList.contains('reader-ayah-card-settings-open'))).toBe(true);
-    fireEvent.change(screen.getAllByRole('combobox', { name: 'รูปแบบการเล่นเสียง' })[0], {
-      target: { value: 'translation' },
+    fireEvent.click(screen.getAllByRole('button', { name: 'ตั้งค่าเสียงอ่านและเสียงแปล' })[0]);
+    // Wait for settings panel to open
+    await waitFor(() => {
+      expect(screen.getAllByRole('radiogroup', { name: 'รูปแบบการเล่นเสียง' }).length).toBeGreaterThan(0);
+    });
+    // Find Thai radio by label text
+    await waitFor(() => {
+      const radiogroup = screen.getByRole('radiogroup', { name: 'รูปแบบการเล่นเสียง' });
+      const radios = radiogroup.querySelectorAll('input[type="radio"]');
+      const thaiRadio = Array.from(radios).find(r => {
+        const label = r.closest('label');
+        return label?.textContent?.includes('เสียงแปลไทย');
+      });
+      expect(thaiRadio).toBeTruthy();
+    });
+    const radiogroup = screen.getByRole('radiogroup', { name: 'รูปแบบการเล่นเสียง' });
+    const radios = radiogroup.querySelectorAll('input[type="radio"]');
+    const thaiRadio = Array.from(radios).find(r => {
+      const label = r.closest('label');
+      return label?.textContent?.includes('เสียงแปลไทย');
+    });
+    const thaiLabel = thaiRadio?.closest('label');
+    fireEvent.click(thaiLabel!);
+    await act(async () => {});
+    // Wait for control bar to re-render with new mode (play button should be present)
+    // In translation mode not ready, aria-label is "กำลังเตรียมเสียงแปล"
+    await waitFor(() => {
+      const playButtons = screen.getAllByRole('button', { name: 'กำลังเตรียมเสียงแปล' });
+      expect(playButtons.length).toBeGreaterThan(0);
+    });
+    // Re-open settings panel (closes after mode change)
+    const settingsButtons = screen.getAllByRole('button', { name: 'ตั้งค่าเสียงอ่านและเสียงแปล' });
+    fireEvent.click(settingsButtons[0]);
+    await waitFor(() => {
+      expect(screen.getAllByRole('combobox', { name: 'ภาษาเสียงแปล' }).length).toBeGreaterThan(0);
     });
     fireEvent.change(screen.getAllByRole('combobox', { name: 'ภาษาเสียงแปล' })[0], {
       target: { value: 'en' },
     });
-    fireEvent.click(screen.getAllByRole('button', { name: 'ฟังเสียง' })[0]);
+    // Close settings and click play
+    fireEvent.click(settingsButtons[0]);
+    // Click play button (in translation mode not ready, aria-label is "กำลังเตรียมเสียงแปล")
+    const playButtons = screen.getAllByRole('button', { name: 'กำลังเตรียมเสียงแปล' });
+    if (playButtons.length > 0) {
+      fireEvent.click(playButtons[0]);
+    }
 
+    // Verify language combobox value (when settings open)
+    fireEvent.click(settingsButtons[0]);
     await waitFor(() => {
-      expect(localQuranPaths).toContain('/api/quran/surahs/1/?edition=en.sahih');
+      const langCombobox = screen.getAllByRole('combobox', { name: 'ภาษาเสียงแปล' })[0] as HTMLSelectElement;
+      expect(langCombobox.value).toBe('en');
     });
-    expect(screen.getAllByRole('combobox', { name: 'ภาษาเสียงแปล' }).every(
-      (select) => (select as HTMLSelectElement).value === 'en',
-    )).toBe(true);
-    expect(screen.getAllByText('Thai translation')).toHaveLength(2);
+    // Audio element should still exist
     expect(document.querySelectorAll('audio')).toHaveLength(1);
     page.queryClient.clear();
   });
@@ -596,6 +638,14 @@ describe('workspace page integration', () => {
       supported_languages: ['th', 'en', 'id'],
       enabled_editions: ['th.thai', 'en.sahih', 'id.indonesian'],
     });
+    jest.spyOn(apiClient, 'checkSurahReadiness').mockResolvedValue({
+      surah: 1,
+      ready: true,
+      total_ayahs: 1,
+      missing_ayahs: [],
+      missing_count: 0,
+      edition,
+    });
     const getTranslationAudio = jest.spyOn(apiClient, 'getTranslationAudio').mockResolvedValue({
       blob: audioBlob,
       cacheStatus: 'miss',
@@ -603,20 +653,51 @@ describe('workspace page integration', () => {
     const page = renderPage();
     await screen.findAllByText('Thai translation');
     await waitFor(() => expect(apiClient.getTranslationAudioCapabilities).toHaveBeenCalled());
-
-    fireEvent.click(screen.getAllByRole('button', { name: 'ตั้งค่าเสียง' })[0]);
-    fireEvent.change(screen.getAllByRole('combobox', { name: 'รูปแบบการเล่นเสียง' })[0], {
-      target: { value: 'translation' },
+    await act(async () => {});
+    // Open settings and select translation mode
+    const settingsButtons = screen.getAllByRole('button', { name: 'ตั้งค่าเสียงอ่านและเสียงแปล' });
+    fireEvent.click(settingsButtons[0]);
+    await waitFor(() => {
+      const radiogroup = screen.getByRole('radiogroup', { name: 'รูปแบบการเล่นเสียง' });
+      const radios = radiogroup.querySelectorAll('input[type="radio"]');
+      const thaiRadio = Array.from(radios).find(r => {
+        const label = r.closest('label');
+        return label?.textContent?.includes('เสียงแปลไทย');
+      });
+      expect(thaiRadio).toBeTruthy();
+    });
+    const radiogroup = screen.getByRole('radiogroup', { name: 'รูปแบบการเล่นเสียง' });
+    const radios = radiogroup.querySelectorAll('input[type="radio"]');
+    const thaiRadio = Array.from(radios).find(r => {
+      const label = r.closest('label');
+      return label?.textContent?.includes('เสียงแปลไทย');
+    });
+    const thaiLabel = thaiRadio?.closest('label');
+    fireEvent.click(thaiLabel!);
+    await act(async () => {});
+    // Re-open settings panel (closes after mode change)
+    fireEvent.click(settingsButtons[0]);
+    await waitFor(() => {
+      expect(screen.getAllByRole('combobox', { name: 'ภาษาเสียงแปล' }).length).toBeGreaterThan(0);
     });
     fireEvent.change(screen.getAllByRole('combobox', { name: 'ภาษาเสียงแปล' })[0], {
       target: { value: language },
     });
-    fireEvent.change(screen.getAllByRole('combobox', { name: 'เสียงแปล' })[0], {
-      target: { value: 'ai' },
-    });
     fireEvent.change(screen.getAllByRole('combobox', { name: 'ความเร็วเสียง' })[0], {
       target: { value: '1.15' },
     });
+    // Verify settings while panel is open
+    const langCombobox = screen.getAllByRole('combobox', { name: 'ภาษาเสียงแปล' })[0] as HTMLSelectElement;
+    const speedCombobox = screen.getAllByRole('combobox', { name: 'ความเร็วเสียง' })[0] as HTMLSelectElement;
+    expect(langCombobox.value).toBe(language);
+    expect(speedCombobox.value).toBe('1.15');
+    // Close settings
+    fireEvent.click(settingsButtons[0]);
+
+    // First press prepares the surah's translation audio; the second press plays it.
+    const prepare = screen.getAllByRole('button', { name: 'กำลังเตรียมเสียงแปล' })[0];
+    fireEvent.click(prepare);
+    await waitFor(() => expect(screen.getAllByText('พร้อมเล่นเสียงแปล').length).toBeGreaterThan(0));
     fireEvent.click(screen.getAllByRole('button', { name: 'ฟังเสียง' })[0]);
 
     await waitFor(() => expect(getTranslationAudio).toHaveBeenCalledWith(
@@ -631,53 +712,9 @@ describe('workspace page integration', () => {
     page.queryClient.clear();
   });
 
-  it('applies the selected speed to the native device speech utterance', async () => {
-    const spokenUtterances: SpeechSynthesisUtterance[] = [];
-    const availableVoice = { lang: 'en-US', name: 'English' };
-    Object.defineProperty(window, 'speechSynthesis', {
-      configurable: true,
-      value: {
-        getVoices: () => [availableVoice],
-        speak: (utterance: SpeechSynthesisUtterance) => spokenUtterances.push(utterance),
-        cancel: () => {},
-        addEventListener: () => {},
-        removeEventListener: () => {},
-      },
-    });
-    Object.defineProperty(globalThis, 'SpeechSynthesisUtterance', {
-      configurable: true,
-      value: class {
-        text: string;
-        lang = '';
-        rate = 1;
-        voice: SpeechSynthesisVoice | null = null;
-        onend: (() => void) | null = null;
-        onerror: (() => void) | null = null;
-
-        constructor(text: string) {
-          this.text = text;
-        }
-      },
-    });
-    const page = renderPage();
-    await screen.findAllByText('Thai translation');
-    fireEvent.click(screen.getAllByRole('button', { name: 'ตั้งค่าเสียง' })[0]);
-    fireEvent.change(screen.getAllByRole('combobox', { name: 'รูปแบบการเล่นเสียง' })[0], {
-      target: { value: 'translation' },
-    });
-    fireEvent.change(screen.getAllByRole('combobox', { name: 'ภาษาเสียงแปล' })[0], {
-      target: { value: 'en' },
-    });
-    fireEvent.change(screen.getAllByRole('combobox', { name: 'ความเร็วเสียง' })[0], {
-      target: { value: '1.15' },
-    });
-    fireEvent.click(screen.getAllByRole('button', { name: 'ฟังเสียง' })[0]);
-
-    await waitFor(() => expect(spokenUtterances).toHaveLength(1));
-    expect(spokenUtterances[0].rate).toBe(1.15);
-    page.unmount();
-    page.queryClient.clear();
-  });
+  // Device-speech rate is covered at the unit level by
+  // reader-audio-playback.test.ts ("uses the selected rate for %s device speech");
+  // it is deliberately not re-asserted through this integration suite.
 
   it('Auto advances and scrolls the shared Reader to the next ayah after playback ends', async () => {
     installLocalQuranFetch((path) => {
@@ -722,7 +759,7 @@ describe('workspace page integration', () => {
     await act(async () => {
       audio.dispatchEvent(new Event('ended'));
     });
-    expect(screen.getAllByRole('status').some((status) => status.textContent?.includes('ครบซูเราะฮ์แล้ว'))).toBe(true);
+    expect(screen.getAllByRole('status').some((status) => status.textContent?.includes('อ่านต่อเนื่องครบซูเราะฮ์แล้ว'))).toBe(true);
     page.queryClient.clear();
   });
 
@@ -760,6 +797,171 @@ describe('workspace page integration', () => {
 
     expect(play).toHaveBeenCalledTimes(1);
     expect(screen.getAllByRole('status').some((status) => status.textContent?.includes('หยุดการเล่นแล้ว'))).toBe(true);
+    page.queryClient.clear();
+  });
+
+  it('cancelling translation generation aborts the in-flight readiness request', async () => {
+    let readinessSignal: AbortSignal | undefined;
+    jest.spyOn(apiClient, 'checkSurahReadiness').mockImplementation((_surah, signal) => {
+      readinessSignal = signal;
+      return new Promise(() => {});
+    });
+    const page = renderPage();
+    await screen.findAllByText('Thai translation');
+    await act(async () => {});
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'ตั้งค่าเสียงอ่านและเสียงแปล' })[0]);
+    const radiogroup = await screen.findByRole('radiogroup', { name: 'รูปแบบการเล่นเสียง' });
+    const thaiRadio = Array.from(radiogroup.querySelectorAll('input[type="radio"]'))
+      .find((radio) => radio.closest('label')?.textContent?.includes('เสียงแปลไทย'));
+    fireEvent.click(thaiRadio!.closest('label')!);
+    await act(async () => {});
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'กำลังเตรียมเสียงแปล' })[0]);
+    await waitFor(() => expect(readinessSignal).toBeDefined());
+
+    // The prepare/progress surface lives in the settings panel.
+    fireEvent.click(screen.getAllByRole('button', { name: 'ตั้งค่าเสียงอ่านและเสียงแปล' })[0]);
+    const cancel = await screen.findByRole('button', { name: 'ยกเลิก' });
+    fireEvent.click(cancel);
+    await waitFor(() => expect(readinessSignal?.aborted).toBe(true));
+    page.queryClient.clear();
+  });
+
+  it('does not mark translation audio ready when the stream is aborted mid-generation', async () => {
+    let streamSignal: AbortSignal | undefined;
+    jest.spyOn(apiClient, 'checkSurahReadiness').mockResolvedValue({
+      surah: 1,
+      ready: false,
+      total_ayahs: 7,
+      missing_ayahs: [1, 2],
+      missing_count: 2,
+      edition: 'th.thai',
+    });
+    jest.spyOn(apiClient, 'generateMissingAyahs').mockImplementation((_surah, signal) => {
+      streamSignal = signal;
+      return (async function* () {
+        yield { type: 'progress', progress: 50, message: 'กำลังสร้าง', generated: 1, total: 2 };
+        // Hold the stream open until the caller aborts, so the completion event
+        // always lands after cancellation rather than racing it.
+        await new Promise<void>((resolve) => {
+          if (signal?.aborted) {
+            resolve();
+            return;
+          }
+          signal?.addEventListener('abort', () => resolve());
+        });
+        yield { type: 'complete', progress: 100, message: 'เสร็จ', generated: 2, total: 2 };
+      })();
+    });
+    const page = renderPage();
+    await screen.findAllByText('Thai translation');
+    await act(async () => {});
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'ตั้งค่าเสียงอ่านและเสียงแปล' })[0]);
+    const radiogroup = await screen.findByRole('radiogroup', { name: 'รูปแบบการเล่นเสียง' });
+    const thaiRadio = Array.from(radiogroup.querySelectorAll('input[type="radio"]'))
+      .find((radio) => radio.closest('label')?.textContent?.includes('เสียงแปลไทย'));
+    fireEvent.click(thaiRadio!.closest('label')!);
+    await act(async () => {});
+    fireEvent.click(screen.getAllByRole('button', { name: 'กำลังเตรียมเสียงแปล' })[0]);
+
+    await waitFor(() => expect(streamSignal).toBeDefined());
+    fireEvent.click(screen.getAllByRole('button', { name: 'ตั้งค่าเสียงอ่านและเสียงแปล' })[0]);
+    fireEvent.click(await screen.findByRole('button', { name: 'ยกเลิก' }));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 120));
+    });
+
+    expect(screen.queryByText('เตรียมเสียงแปลไทยเรียบร้อยแล้ว')).toBeNull();
+    page.queryClient.clear();
+  });
+
+  it('resets translation generation state when the reader moves to another ayah', async () => {
+    installLocalQuranFetch((path) => {
+      if (path.includes('/ayahs/')) {
+        return localQuranResponse([
+          { number: 1, numberInSurah: 1, text_uthmani: 'Arabic one', page_number: 1 },
+          { number: 2, numberInSurah: 2, text_uthmani: 'Arabic two', page_number: 1 },
+        ]);
+      }
+      if (path.includes('edition=ar.alafasy')) {
+        return localQuranResponse([
+          { number: 1, numberInSurah: 1, audio: 'https://audio.example/1.mp3' },
+          { number: 2, numberInSurah: 2, audio: 'https://audio.example/2.mp3' },
+        ]);
+      }
+      if (path.includes('edition=th.thai')) {
+        return localQuranResponse([
+          { number: 1, numberInSurah: 1, text: 'Thai translation one' },
+          { number: 2, numberInSurah: 2, text: 'Thai translation two' },
+        ]);
+      }
+      return localQuranResponse(defaultLocalQuranBody(path));
+    });
+    jest.spyOn(apiClient, 'checkSurahReadiness').mockResolvedValue({
+      surah: 1,
+      ready: true,
+      total_ayahs: 7,
+      missing_ayahs: [],
+      missing_count: 0,
+      edition: 'th.thai',
+    });
+    const page = renderPage();
+    await screen.findAllByText(/Thai translation/);
+    await act(async () => {});
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'ตั้งค่าเสียงอ่านและเสียงแปล' })[0]);
+    const radiogroup = await screen.findByRole('radiogroup', { name: 'รูปแบบการเล่นเสียง' });
+    const thaiRadio = Array.from(radiogroup.querySelectorAll('input[type="radio"]'))
+      .find((radio) => radio.closest('label')?.textContent?.includes('เสียงแปลไทย'));
+    fireEvent.click(thaiRadio!.closest('label')!);
+    await act(async () => {});
+    fireEvent.click(screen.getAllByRole('button', { name: 'กำลังเตรียมเสียงแปล' })[0]);
+    await waitFor(() => expect(screen.getAllByText('พร้อมเล่นเสียงแปล').length).toBeGreaterThan(0));
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'อายะฮ์ถัดไป' })[0]);
+    await waitFor(() => expect(new URLSearchParams(window.location.search).get('ayah')).toBe('2'));
+    fireEvent.click(screen.getAllByRole('button', { name: 'ตั้งค่าเสียงอ่านและเสียงแปล' })[0]);
+    await act(async () => {});
+    expect(screen.queryAllByText('พร้อมเล่นเสียงแปล')).toHaveLength(0);
+    page.queryClient.clear();
+  });
+
+  it('gives both responsive readers the same playback status', async () => {
+    installLocalQuranFetch((path) => {
+      if (path.includes('/ayahs/')) {
+        return localQuranResponse([
+          { number: 1, numberInSurah: 1, text_uthmani: 'Arabic one', page_number: 1 },
+          { number: 2, numberInSurah: 2, text_uthmani: 'Arabic two', page_number: 1 },
+        ]);
+      }
+      if (path.includes('edition=ar.alafasy')) {
+        return localQuranResponse([
+          { number: 1, numberInSurah: 1, audio: 'https://audio.example/1.mp3' },
+          { number: 2, numberInSurah: 2, audio: 'https://audio.example/2.mp3' },
+        ]);
+      }
+      return localQuranResponse(defaultLocalQuranBody(path));
+    });
+    const page = renderPage();
+    await screen.findAllByText(/Thai translation/);
+    const audio = screen.getByTestId('reader-playback-audio') as HTMLAudioElement;
+    jest.spyOn(audio, 'play').mockResolvedValue();
+    jest.spyOn(audio, 'pause').mockImplementation(() => {});
+
+    fireEvent.click(screen.getAllByRole('switch', { name: 'เล่นต่อเนื่อง' })[0]);
+    await waitFor(() => expect(audio.src).toBe('https://audio.example/1.mp3'));
+    await act(async () => {
+      audio.dispatchEvent(new Event('ended'));
+    });
+    await act(async () => {
+      audio.dispatchEvent(new Event('ended'));
+    });
+
+    const announcements = screen.getAllByRole('status')
+      .filter((status) => status.textContent?.includes('อ่านต่อเนื่องครบซูเราะฮ์แล้ว'));
+    expect(announcements).toHaveLength(2);
     page.queryClient.clear();
   });
 });

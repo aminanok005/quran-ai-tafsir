@@ -62,7 +62,7 @@ class Settings(BaseSettings):
     quran_api_auth_base_url: Optional[str] = Field(default=None, validation_alias="QURAN_API_AUTH_BASE_URL")
     quran_api_tafsir_scope: str = Field(default="content.tafsirs.read", validation_alias="QURAN_API_TAFSIR_SCOPE")
     quran_tafsir_resource_map: Dict[str, int] = Field(
-        default_factory=lambda: {"ibn_kathir": 168},
+        default_factory=lambda: {"ibn_kathir": 169},
         validation_alias="QURAN_TAFSIR_RESOURCE_MAP",
     )
 
@@ -148,6 +148,68 @@ class Settings(BaseSettings):
         le=1000,
         validation_alias="TTS_RATE_LIMIT_PER_MINUTE",
     )
+
+    # --- Quota management for translation TTS (application-level safety budget) ---
+    # These limits are an application-level safety ceiling. They do NOT reflect the
+    # provider's real-time quota and are never exposed to the frontend.
+    tts_quota_enabled: bool = Field(
+        default=True,
+        validation_alias="TTS_QUOTA_ENABLED",
+    )
+    tts_quota_daily_chars: int = Field(
+        default=500_000,
+        ge=0,
+        validation_alias="TTS_QUOTA_DAILY_CHARS",
+    )
+    tts_quota_monthly_chars: int = Field(
+        default=10_000_000,
+        ge=0,
+        validation_alias="TTS_QUOTA_MONTHLY_CHARS",
+    )
+    tts_quota_daily_requests: int = Field(
+        default=5_000,
+        ge=0,
+        validation_alias="TTS_QUOTA_DAILY_REQUESTS",
+    )
+    tts_quota_monthly_requests: int = Field(
+        default=100_000,
+        ge=0,
+        validation_alias="TTS_QUOTA_MONTHLY_REQUESTS",
+    )
+    tts_quota_max_chars_per_request: int = Field(
+        default=5_000,
+        ge=1,
+        le=100_000,
+        validation_alias="TTS_QUOTA_MAX_CHARS_PER_REQUEST",
+    )
+    tts_quota_max_concurrent_jobs: int = Field(
+        default=4,
+        ge=1,
+        le=64,
+        validation_alias="TTS_QUOTA_MAX_CONCURRENT_JOBS",
+    )
+    tts_quota_safety_threshold: int = Field(
+        default=0,
+        ge=0,
+        validation_alias="TTS_QUOTA_SAFETY_THRESHOLD",
+    )
+    tts_quota_timezone: str = Field(
+        default="Asia/Bangkok",
+        validation_alias="TTS_QUOTA_TIMEZONE",
+    )
+
+    @field_validator("tts_quota_timezone")
+    @classmethod
+    def validate_tts_quota_timezone(cls, value: str) -> str:
+        try:
+            from zoneinfo import ZoneInfo
+
+            ZoneInfo(value)
+        except Exception as error:
+            raise ValueError(
+                f"TTS_QUOTA_TIMEZONE must be a valid IANA timezone, got {value!r}"
+            ) from error
+        return value
 
     @field_validator("tts_api_base_url")
     @classmethod
@@ -285,5 +347,9 @@ class Settings(BaseSettings):
         if normalized.startswith("["):
             return json.loads(normalized)
         return [item.strip() for item in normalized.split(",") if item.strip()]
+
+    tts_backup_api_base_url: str | None = Field(default=None, validation_alias="TTS_BACKUP_API_BASE_URL")
+    tts_backup_api_key: str | None = Field(default=None, validation_alias="TTS_BACKUP_API_KEY")
+    tts_backup_model: str | None = Field(default=None, validation_alias="TTS_BACKUP_MODEL")
 
 settings = Settings()

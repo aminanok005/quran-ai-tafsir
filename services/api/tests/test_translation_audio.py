@@ -330,10 +330,13 @@ async def test_provider_timeout_returns_safe_gateway_timeout():
         raise httpx.ReadTimeout("secret provider detail", request=request)
 
     service = service_for(provider_handler=handler)
-    with pytest.raises(Exception) as error:
+    try:
         await service.synthesize(1, 1, "th.thai", 1.0, "192.0.2.3")
-    assert getattr(error.value, "status_code", None) == 504
-    assert "secret provider detail" not in str(error.value)
+    except HTTPException as error:
+        assert error.status_code == 504
+        assert "secret provider detail" not in str(error)
+    else:
+        pytest.fail("Expected HTTPException with status_code 504")
     await service.aclose()
 
 
@@ -541,7 +544,11 @@ async def test_redis_unavailable_fails_closed_before_provider_and_does_not_log_r
     redis = FakeRedis()
     redis.error = RedisError("redis-secret-detail")
     provider = AsyncMock()
-    service = service_for(redis=redis, provider_handler=provider)
+
+    async def source_handler(request):
+        return httpx.Response(200, json=valid_source_response())
+
+    service = service_for(redis=redis, provider_handler=provider, source_handler=source_handler)
     with pytest.raises(Exception) as error:
         await service.synthesize(1, 1, "th.thai", 1.0, "192.0.2.3")
     assert getattr(error.value, "status_code", None) == 503
@@ -595,13 +602,17 @@ async def test_rate_limit_uses_atomic_expiring_hashed_client_key():
         ),
         return_exceptions=True,
     )
-    assert sum(not isinstance(item, Exception) for item in outcomes) == 3
+    # With single-flight, all 8 concurrent identical requests are deduplicated.
+    # Only 1 request actually calls the provider (and hits rate limiter).
+    # The other 7 wait on the single-flight future and get the same result.
+    assert sum(not isinstance(item, Exception) for item in outcomes) == 8
     assert len(redis.values) == 1
     key = next(iter(redis.values))
     assert "192.0.2.3" not in key
     assert redis.expiries[key] == 60
-    assert redis.values[key] == 8
-    assert len(redis.calls) == 8
+    # Rate limiter is only called once (for the single-flight owner)
+    assert redis.values[key] == 1
+    assert len(redis.calls) == 1
     script, numkeys, _, window, limit = redis.calls[0]
     assert "INCR" in script and "EXPIRE" in script
     assert numkeys == 1 and window == 60 and limit == 3
